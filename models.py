@@ -25,16 +25,16 @@ class Product(BaseModel):
 
 class Sale(BaseModel):
     """Продажа или возврат из финансового отчета"""
-    g_number: str = Field(..., alias="gNumber")
-    date: str
-    last_change_date: str = Field(..., alias="lastChangeDate")
-    supplier_oper_name: str = Field(..., alias="supplierOperName")
-    nm_id: int = Field(..., alias="nmId")
-    barcode: str
-    category: str
-    subject: str
-    brand: str
-    vendor_code: str = Field(..., alias="supplierArticle")
+    g_number: str = Field("", alias="gNumber")
+    date: str = ""
+    last_change_date: str = Field("", alias="lastChangeDate")
+    supplier_oper_name: str = Field("", alias="supplierOperName")
+    nm_id: int = Field(0, alias="nmId")
+    barcode: str = ""
+    category: str = ""
+    subject: str = ""
+    brand: str = ""
+    vendor_code: str = Field("", alias="supplierArticle")
     retail_price: float = Field(0.0, alias="totalPrice")
     for_pay: float = Field(0.0, alias="forPay")
     finished_price: float = Field(0.0, alias="finishedPrice")
@@ -42,6 +42,10 @@ class Sale(BaseModel):
 
     @property
     def is_real_sale(self) -> bool:
+        # В /api/v1/supplier/sales нет supplierOperName, поэтому считаем реальной продажей, если нет флага отмены/возврата
+        # или если в имени операции явно указано "Продажа"
+        if not self.supplier_oper_name:
+            return not self.is_return
         return "Продажа" in self.supplier_oper_name and not self.is_return
 
 

@@ -1,10 +1,14 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import logging
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 def render_home_page():
     """Отрисовка главной страницы дашборда"""
+    
     # Modern header with top bar
     col_title, col_period = st.columns([3, 1])
     with col_title:
@@ -12,8 +16,13 @@ def render_home_page():
     with col_period:
         period = st.selectbox("Период:", ["7 дней", "30 дней", "90 дней"], index=1, key="home_period_select")
     
+    if 'agent' not in st.session_state or st.session_state.agent is None:
+        st.warning("⚠️ Агент не инициализирован. Пожалуйста, добавьте магазин для загрузки данных.")
+        st.info("💡 Вы можете сделать это в боковом меню или на главной вкладке 'Настройки'.")
+        return
+
     # Top navigation tabs
-    tab_ozon, tab_wb = st.tabs(["Ozon", "Wildberries"])
+    tab_ozon, tab_wb = st.tabs(["🟣 Wildberries", "🔵 Ozon"])
     
     with tab_wb:
         # Quick stats in modern card layout
@@ -22,12 +31,14 @@ def render_home_page():
         try:
             days = {"7 дней": 7, "30 дней": 30, "90 дней": 90}[period]
             revenue = st.session_state.agent.analytics.calculate_revenue(days=days)
+            if not revenue:
+                revenue = {}
             
             with col1:
                 st.markdown(f"""
                 <div class='metric-card'>
                     <div class='metric-label'>Выручка</div>
-                    <div class='metric-value'>{revenue['total_revenue']:,.0f} ₽</div>
+                    <div class='metric-value'>{revenue.get('total_revenue', 0):,.0f} ₽</div>
                 </div>
                 """, unsafe_allow_html=True)
             
@@ -35,7 +46,7 @@ def render_home_page():
                 st.markdown(f"""
                 <div class='metric-card'>
                     <div class='metric-label'>Продаж</div>
-                    <div class='metric-value'>{revenue['total_sales']}</div>
+                    <div class='metric-value'>{revenue.get('total_sales', 0)}</div>
                 </div>
                 """, unsafe_allow_html=True)
             
@@ -43,23 +54,26 @@ def render_home_page():
                 st.markdown(f"""
                 <div class='metric-card'>
                     <div class='metric-label'>Средний чек</div>
-                    <div class='metric-value'>{revenue['average_check']:,.0f} ₽</div>
+                    <div class='metric-value'>{revenue.get('average_check', 0):,.0f} ₽</div>
                 </div>
                 """, unsafe_allow_html=True)
             
             with col4:
-                # Get products count
-                products = st.session_state.agent.products.get_all_products(limit=1)
+                # Get products count safely
+                try:
+                    products = st.session_state.agent.products.get_all_products(limit=1)
+                    count_text = f"{len(products) if products else 0}+"
+                except:
+                    count_text = "..."
                 st.markdown(f"""
                 <div class='metric-card'>
                     <div class='metric-label'>Товаров</div>
-                    <div class='metric-value'>{len(products) if products else '...'}+</div>
+                    <div class='metric-value'>{count_text}</div>
                 </div>
                 """, unsafe_allow_html=True)
                 
         except Exception as e:
-            st.error(f"Ошибка загрузки данных: {str(e)}")
-            st.info("💡 Попробуйте обновить страницу или проверить API токен.")
+            st.error(f"❌ Ошибка загрузки метрик: {str(e)}")
         
         # Section with charts
         st.markdown("---")
@@ -77,7 +91,7 @@ def render_home_page():
                         df, 
                         x='name', 
                         y='revenue', 
-                        title='Топ товаров по выручке',
+                        title='Топ товаров по выручке (30 дней)',
                         template='plotly_dark',
                         color_discrete_sequence=['#8b5cf6']
                     )
@@ -88,17 +102,41 @@ def render_home_page():
                     )
                     st.plotly_chart(fig, use_container_width=True)
                 else:
-                    st.info("Нет данных о продажах")
-            except:
-                pass
+                    st.info("ℹ️ Нет данных о продажных трендах за этот период.")
+            except Exception as e:
+                logger.error(f"Home chart error: {e}")
+                st.warning("⚠️ Не удалось построить график.")
         
         with col_info:
             st.markdown("""
             <div class='info-card'>
-                <h4>💡 Рекомендации от AI</h4>
-                <p>Перейдите в раздел "AI Чат" чтобы получить советы по увеличению прибыли.</p>
+                <h4>🤖 Рекомендации AI</h4>
+                <p>Ваша выручка стабильна. Попробуйте проанализировать раздел <b>"Автоцены"</b> для оптимизации остатков на складах.</p>
             </div>
             """, unsafe_allow_html=True)
+            
+            # Новый виджет: Критические остатки
+            try:
+                from pricing_strategy import PricingEngine
+                engine = PricingEngine(
+                    products_mgr=st.session_state.agent.products,
+                    analytics_mgr=st.session_state.agent.analytics,
+                    inventory_mgr=st.session_state.agent.inventory,
+                    strategies=[]
+                )
+                contexts = engine._build_contexts()
+                critical = [c for c in contexts if c.days_of_stock < 7 and c.stock_total > 0]
+                
+                if critical:
+                    st.error(f"⚠️ **Критические остатки ({len(critical)})**")
+                    for c in critical[:3]:
+                        st.write(f"❌ {c.vendor_code}: хватит на **{c.days_of_stock}** дн.")
+                    if len(critical) > 3:
+                        st.write(f"...и еще {len(critical)-3} товаров")
+                else:
+                    st.success("✅ Всех товаров достаточно (запас > 7 дней)")
+            except:
+                pass
         
         # Quick actions in modern grid
         st.markdown("### ⚡ Быстрые действия")
@@ -110,100 +148,80 @@ def render_home_page():
                 st.session_state.quick_action = "products"
         
         with col2:
-            if st.button("💰 Выручка", use_container_width=True, key="qa_revenue"):
+            if st.button("💰 Отчет по выручке", use_container_width=True, key="qa_revenue"):
                 st.session_state.quick_action = "revenue"
         
         with col3:
-            if st.button("🔥 Топ товаров", use_container_width=True, key="qa_top"):
+            if st.button("🔥 Топ продаж", use_container_width=True, key="qa_top"):
                 st.session_state.quick_action = "top"
         
         with col4:
             if st.button("📢 Реклама", use_container_width=True, key="qa_ads"):
                 st.session_state.quick_action = "campaigns"
         
-        # Second row
-        st.markdown("<div style='margin-top: 0.75rem;'></div>", unsafe_allow_html=True)
-        col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            if st.button("📊 Отчет за неделю", use_container_width=True, key="qa_weekly"):
-                st.session_state.quick_action = "weekly"
-        
         # Execute quick action
-        if 'quick_action' in st.session_state:
+        if st.session_state.get('quick_action'):
             _render_quick_action()
     
     with tab_ozon:
-        st.info("Интеграция с Ozon будет доступна в следующей версии.")
+        st.info("🔵 Интеграция с Ozon находится в разработке.")
 
 def _render_quick_action():
-    """Вспомогательная функция для отрисовки результатов быстрых действий"""
-    with st.spinner("Загрузка..."):
+    """Вспомогательная функция для отрисовка результатов быстрых действий"""
+    action = st.session_state.quick_action
+    with st.spinner(f"Выполнение: {action}..."):
         try:
-            if st.session_state.quick_action == "products":
-                products = st.session_state.agent.products.get_all_products(limit=100)
+            if action == "products":
+                products = st.session_state.agent.products.get_all_products(limit=50)
                 if products:
-                    st.success(f"Загружено {len(products)} товаров")
+                    st.success(f"✅ Загружено {len(products)} товаров")
                     df_data = []
                     for p in products:
-                        sizes = p.get('sizes', [])
+                        # Безопасное получение цены из вложенных структур
                         price = 0
-                        if sizes and len(sizes) > 0:
-                            price = sizes[0].get('price', 0)
-                        
+                        if hasattr(p, 'sizes') and p.sizes:
+                            price = getattr(p.sizes[0], 'price', 0)
+                        elif isinstance(p, dict) and 'sizes' in p and p['sizes']:
+                            price = p['sizes'][0].get('price', 0)
+                            
                         df_data.append({
-                            'Артикул': p.get('nmID'),
-                            'Название': p.get('title', '')[:50],
-                            'Артикул продавца': p.get('vendorCode', ''),
-                            'Бренд': p.get('brand', ''),
+                            'Артикул': getattr(p, 'nm_id', p.get('nm_id') if isinstance(p, dict) else 'Н/Д'),
+                            'Название': (getattr(p, 'title', p.get('title', '')) or '')[:50],
                             'Цена': price,
-                            'Предмет': p.get('subjectName', '')
+                            'Бренд': getattr(p, 'brand', p.get('brand', ''))
                         })
-                    
-                    df = pd.DataFrame(df_data)
-                    st.dataframe(df, use_container_width=True)
+                    st.dataframe(pd.DataFrame(df_data), use_container_width=True)
                 else:
-                    st.info("Нет данных о товарах")
+                    st.info("Каталог пуст.")
                     
-            elif st.session_state.quick_action == "revenue":
+            elif action == "revenue":
                 revenue = st.session_state.agent.analytics.calculate_revenue(days=30)
-                st.success(f"📊 Отчет за {revenue['period_days']} дней")
-                col1, col2, col3 = st.columns(3)
-                col1.metric("💰 Выручка", f"{revenue['total_revenue']:,.0f} ₽")
-                col2.metric("📦 Продаж", f"{revenue['total_sales']}")
-                col3.metric("📈 Средний чек", f"{revenue['average_check']:,.0f} ₽")
+                st.success(f"📊 Отчет за 30 дней")
+                c1, c2, c3 = st.columns(3)
+                c1.metric("💰 Выручка", f"{revenue.get('total_revenue', 0):,.0f} ₽")
+                c2.metric("📦 Продаж", f"{revenue.get('total_sales', 0)}")
+                c3.metric("📈 Средний чек", f"{revenue.get('average_check', 0):,.0f} ₽")
                 
-            elif st.session_state.quick_action == "top":
+            elif action == "top":
                 top = st.session_state.agent.analytics.get_top_products(days=30, limit=10)
                 if top:
                     df = pd.DataFrame(top)
-                    fig = px.bar(df, x='name', y='revenue', title='Топ товаров по выручке')
+                    fig = px.bar(df, x='name', y='revenue', title='Топ 10 товаров')
                     st.plotly_chart(fig, use_container_width=True)
                 else:
-                    st.info("Нет данных о продажах")
+                    st.info("Нет данных")
                     
-            elif st.session_state.quick_action == "campaigns":
+            elif action == "campaigns":
                 campaigns = st.session_state.agent.advertising.get_campaigns()
                 if campaigns:
-                    st.success(f"Найдено {len(campaigns)} кампаний")
-                    df = pd.DataFrame(campaigns)
-                    st.dataframe(df, use_container_width=True)
+                    st.dataframe(pd.DataFrame(campaigns), use_container_width=True)
                 else:
-                    st.info("Нет рекламных кампаний")
-            
-            elif st.session_state.quick_action == "weekly":
-                report = st.session_state.agent.analytics.get_weekly_sales_report()
-                if report and not report.get('error'):
-                    st.success(f"Отчет за неделю: {report['week_start']} - {report['week_end']}")
-                    col1, col2, col3, col4 = st.columns(4)
-                    col1.metric("Выручка", f"{report['total_revenue']:,.0f} ₽")
-                    col2.metric("Продаж", report['total_sales'])
-                    col3.metric("Возвратов", report['total_returns'])
-                    col4.metric("Средний чек", f"{report['average_check']:,.0f} ₽")
-                else:
-                    st.info("Нет данных за прошлую неделю")
+                    st.info("Нет активных кампаний")
                     
         except Exception as e:
-            st.error(f"❌ Ошибка: {str(e)}")
+            st.error(f"❌ Ошибка действия: {str(e)}")
+            logger.error(f"Quick action error: {e}")
     
-    del st.session_state.quick_action
+    # Очищаем действие после выполнения
+    if 'quick_action' in st.session_state:
+        del st.session_state.quick_action

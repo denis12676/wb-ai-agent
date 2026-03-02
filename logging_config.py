@@ -1,4 +1,4 @@
-﻿"""Centralized logging configuration for CLI and dashboard entrypoints."""
+"""Centralized logging configuration for CLI and dashboard entrypoints."""
 
 from __future__ import annotations
 

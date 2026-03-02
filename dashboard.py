@@ -34,7 +34,8 @@ def init_session_state():
         'user': None,
         'agent': None,
         'current_account': None,
-        'current_page': "🏠 Главная"
+        'current_page': "🏠 Главная",
+        'chat_history': []
     }
     for key, val in defaults.items():
         if key not in st.session_state:

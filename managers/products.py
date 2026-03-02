@@ -91,11 +91,32 @@ class ProductsManager:
     # Синхронные методы (заглушки для обратной совместимости)
     def get_all_products(self, limit: int = 100) -> List[Product]:
         return asyncio.run(self.get_all_products_async(limit))
-    
+
+    def search_products(self, query: str, limit: int = 100) -> List[Dict]:
+        return asyncio.run(self._search_products_async(query, limit))
+
+    async def _search_products_async(self, query: str, limit: int = 100) -> List[Dict]:
+        params = {"limit": limit, "offset": 0, "search": query}
+        resp = await self.api.aget("/api/v2/list/goods/filter", params=params, base_url=API_ENDPOINTS["prices"])
+        return resp.get("data", {}).get("listGoods", [])
+
     def update_price(self, nm_id: int, price: float, discount: Optional[int] = None) -> Dict:
         # Для простых POST запросов оставим пока синхронную реализацию в клиенте
         return self.api.post("/api/v2/upload/task", data={"data": [{"nmID": nm_id, "price": int(price), "discount": discount}]}, base_url=API_ENDPOINTS["prices"])
 
+    def get_products_with_prices(self, limit: int = 1000) -> List[Dict]:
+        """Товары с ценами — сырые dict'ы из Prices API (нужно для PricingEngine)."""
+        return asyncio.run(self._get_products_with_prices_async(limit))
+
+    async def _get_products_with_prices_async(self, limit: int = 1000) -> List[Dict]:
+        params = {"limit": limit, "offset": 0}
+        resp = await self.api.aget("/api/v2/list/goods/filter", params=params, base_url=API_ENDPOINTS["prices"])
+        return resp.get("data", {}).get("listGoods", [])
+
+    def update_multiple_prices(self, payload: List[Dict]) -> Dict:
+        """Обновить цены пачкой (до 1000 товаров)."""
+        return self.api.post("/api/v2/upload/task", data={"data": payload}, base_url=API_ENDPOINTS["prices"])
+
     def get_chrt_id_mapping(self) -> Dict[int, Dict]:
         # Вспомогательный метод, пока оставим как есть
-        return {} 
+        return {}

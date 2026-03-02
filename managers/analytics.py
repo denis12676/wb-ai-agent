@@ -24,8 +24,23 @@ class AnalyticsManager:
     async def get_detailed_report_async(self, date_from: Optional[str] = None, date_to: Optional[str] = None, limit: int = 100000) -> List[Dict]:
         if not date_from:
             date_from = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
-        response = await self.api.aget("/api/v5/supplier/reportDetailByPeriod", params={"dateFrom": date_from, "dateTo": date_to, "limit": limit}, base_url=API_ENDPOINTS["statistics"])
-        return response if isinstance(response, list) else []
+        
+        cache_key = self._cache.make_key("detailed_report", date_from=date_from, date_to=date_to, limit=limit)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        try:
+            response = await self.api.aget("/api/v5/supplier/reportDetailByPeriod", 
+                                         params={"dateFrom": date_from, "dateTo": date_to, "limit": limit}, 
+                                         base_url=API_ENDPOINTS["statistics"])
+            data = response if isinstance(response, list) else []
+            if data:
+                self._cache.set(cache_key, data)
+            return data
+        except Exception as e:
+            logger.error(f"Error in get_detailed_report: {e}")
+            return []
 
     async def sync_reports_to_db(self, user_id: int, days: int = 90) -> Dict[str, Any]:
         """Загрузка детальных отчетов WB в локальную БД с привязкой к пользователю"""
@@ -180,9 +195,80 @@ class AnalyticsManager:
         return sorted(result, key=lambda x: x['net_profit'], reverse=True)
 
     # --- Sync Wrappers & Fallbacks ---
+    async def _get_sales_raw_async(self, date_from: str, date_to: Optional[str] = None) -> List[Dict]:
+        """Возвращает сырые dict-записи о продажах с использованием кеша."""
+        cache_key = self._cache.make_key("sales_raw", date_from=date_from, date_to=date_to)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        params: Dict[str, Any] = {"dateFrom": date_from}
+        if date_to:
+            params["dateTo"] = date_to
+            
+        try:
+            resp = await self.api.aget("/api/v1/supplier/sales", params=params, base_url=API_ENDPOINTS["statistics"])
+            data = resp if isinstance(resp, list) else []
+            if data:
+                self._cache.set(cache_key, data)
+            return data
+        except Exception as e:
+            logger.error(f"Error in _get_sales_raw_async: {e}")
+            return []
+
+    def get_sales(self, date_from: str, date_to: Optional[str] = None) -> List[Dict]:
+        """Синхронная обёртка — возвращает сырые данные продаж."""
+        return asyncio.run(self._get_sales_raw_async(date_from, date_to))
+
+    def get_top_products(self, days: int = 30, limit: int = 10) -> List[Dict]:
+        """Топ товаров по выручке за период."""
+        date_from = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        sales = self.get_sales(date_from=date_from)
+        products: Dict[int, Dict] = {}
+        for sale in sales:
+            nm_id = sale.get("nmId")
+            if nm_id is None:
+                continue
+            if nm_id not in products:
+                products[nm_id] = {
+                    "nm_id": nm_id,
+                    "name": sale.get("subject", "Unknown"),
+                    "article": sale.get("supplierArticle", ""),
+                    "quantity": 0,
+                    "revenue": 0.0,
+                }
+            products[nm_id]["quantity"] += sale.get("quantity", 0) or 1
+            if not (sale.get("isCancel") or sale.get("isReturn")):
+                products[nm_id]["revenue"] += float(sale.get("forPay", 0) or 0)
+        return sorted(products.values(), key=lambda x: x["revenue"], reverse=True)[:limit]
+
+    def get_avg_orders_by_nm_ids(self, nm_ids: List[int], days: int = 30) -> Dict[int, float]:
+        """Средняя скорость заказов в день для каждого товара за период."""
+        date_from = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        sales = self.get_sales(date_from=date_from)
+        counts: Dict[int, int] = {nm: 0 for nm in nm_ids}
+        for sale in sales:
+            nm_id = sale.get("nmId")
+            if nm_id in counts and not (sale.get("isCancel") or sale.get("isReturn")):
+                counts[nm_id] += sale.get("quantity", 0) or 1
+        return {nm: round(count / days, 2) for nm, count in counts.items()}
+
     async def get_sales_async(self, **kwargs):
-        resp = await self.api.aget("/api/v1/supplier/sales", params=kwargs, base_url=API_ENDPOINTS["statistics"])
-        return [Sale.model_validate(s) for s in resp] if isinstance(resp, list) else []
+        """Получение продаж с кешированием на 10 минут."""
+        cache_key = self._cache.make_key("sales_async", **kwargs)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return [Sale.model_validate(s) for s in cached]
+
+        try:
+            resp = await self.api.aget("/api/v1/supplier/sales", params=kwargs, base_url=API_ENDPOINTS["statistics"])
+            data = resp if isinstance(resp, list) else []
+            if data:
+                self._cache.set(cache_key, data)
+            return [Sale.model_validate(s) for s in data]
+        except Exception as e:
+            logger.error(f"Error in get_sales_async: {e}")
+            return []
 
     def calculate_revenue(self, days=30):
         return asyncio.run(self.calculate_revenue_async(days))
@@ -190,8 +276,59 @@ class AnalyticsManager:
     async def calculate_revenue_async(self, days=30):
         date_f = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
         sales = await self.get_sales_async(dateFrom=date_f)
-        total = sum(s.for_pay for s in sales if s.is_real_sale)
-        return {"total_revenue": total, "total_sales": len(sales)}
+        real_sales = [s for s in sales if s.is_real_sale]
+        total = sum(s.for_pay for s in real_sales)
+        count = len(real_sales)
+        return {
+            "total_revenue": total,
+            "total_sales": count,
+            "average_check": total / count if count > 0 else 0,
+            "period_days": days,
+        }
+
+    def calculate_revenue_detailed(self, days=30) -> Dict[str, Any]:
+        return asyncio.run(self._calculate_revenue_detailed_async(days))
+
+    async def _calculate_revenue_detailed_async(self, days=30) -> Dict[str, Any]:
+        date_f = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        report = await self.get_detailed_report_async(date_from=date_f)
+        sales = [r for r in report if "продажа" in r.get("supplier_oper_name", "").lower()]
+        returns = [r for r in report if "возврат" in r.get("supplier_oper_name", "").lower()]
+        total_revenue = sum(float(r.get("retail_amount", 0) or 0) for r in sales)
+        net_revenue = sum(float(r.get("ppvz_for_pay", 0) or 0) for r in sales)
+        return {
+            "total_revenue": total_revenue,
+            "net_revenue": net_revenue,
+            "total_commission": total_revenue - net_revenue,
+            "return_rate": len(returns) / len(sales) * 100 if sales else 0.0,
+            "total_sales": len(sales),
+            "period_days": days,
+        }
+
+    def load_and_save_reports(self, user_id: int, days: int = 90) -> Dict[str, Any]:
+        return asyncio.run(self.sync_reports_to_db(user_id, days))
+
+    def get_weekly_sales_report(self) -> Dict[str, Any]:
+        return asyncio.run(self._get_weekly_sales_report_async())
+
+    async def _get_weekly_sales_report_async(self) -> Dict[str, Any]:
+        today = datetime.now()
+        week_end_dt = today - timedelta(days=today.weekday() + 1)   # last Sunday
+        week_start_dt = week_end_dt - timedelta(days=6)              # previous Monday
+        week_start = week_start_dt.strftime("%Y-%m-%d")
+        week_end = week_end_dt.strftime("%Y-%m-%d")
+        sales = await self.get_sales_async(dateFrom=week_start, dateTo=week_end)
+        real_sales = [s for s in sales if s.is_real_sale]
+        total = sum(s.for_pay for s in real_sales)
+        count = len(real_sales)
+        return {
+            "week_start": week_start,
+            "week_end": week_end,
+            "total_revenue": total,
+            "total_sales": count,
+            "total_returns": len(sales) - count,
+            "average_check": total / count if count > 0 else 0.0,
+        }
 
     def get_db_stats(self):
         try:

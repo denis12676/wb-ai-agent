@@ -59,11 +59,12 @@ def init_db_tables():
             marketplace TEXT DEFAULT 'wb'
         )""",
         """CREATE TABLE IF NOT EXISTS product_costs (
-            nm_id BIGINT PRIMARY KEY,
+            nm_id BIGINT,
             user_id INTEGER,
             vendor_code TEXT,
             purchase_price REAL,
-            tax_percent REAL DEFAULT 6.0
+            tax_percent REAL DEFAULT 6.0,
+            PRIMARY KEY (nm_id, user_id)
         )""",
         """CREATE TABLE IF NOT EXISTS expenses (
             id SERIAL PRIMARY KEY,
@@ -98,6 +99,6 @@ def init_db_tables():
             # Для SQLite заменяем SERIAL на INTEGER PRIMARY KEY AUTOINCREMENT
             if engine.name == 'sqlite':
                 q = q.replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
-                q = q.replace("BIGINT PRIMARY KEY", "INTEGER PRIMARY KEY")
+                q = q.replace("BIGINT,", "INTEGER,")
                 q = q.replace("TIMESTAMP", "DATETIME")
             conn.execute(text(q))
